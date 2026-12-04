@@ -1,0 +1,20 @@
+services:
+  dev:
+    image: cuda-zig-dev:cu128-zig017
+    build:
+      context: .
+      dockerfile: Dockerfile
+    volumes:
+      - ..:/workspace
+    working_dir: /workspace
+    cap_add:
+      - SYS_ADMIN
+    ipc: host
+    stdin_open: true
+    tty: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]

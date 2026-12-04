@@ -139,12 +139,49 @@ pub fn build(b: *std.Build) void {
         .link_libc = (target.result.cpu.arch != .nvptx64),
     });
 
+    const test_step = b.step("test", "Run unit and GPU tests");
+    test_step.dependOn(addUnitTests(b, cuda_mod));
+    test_step.dependOn(addGpuTests(b, cuda_mod, target, optimize));
+}
+
+fn addUnitTests(b: *std.Build, cuda_mod: *std.Build.Module) *std.Build.Step {
     const unit_tests = b.addTest(.{
         .name = "cuda-tests",
         .root_module = cuda_mod,
     });
-    const run_unit_tests = b.addRunArtifact(unit_tests);
+    return &b.addRunArtifact(unit_tests).step;
+}
 
-    const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_unit_tests.step);
+fn addGpuTests(
+    b: *std.Build,
+    cuda_mod: *std.Build.Module,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+) *std.Build.Step {
+    const arch = b.option(Arch, "cuda-arch", "Target CUDA SM for GPU tests") orelse .sm_80;
+    const ptxas_verbose = b.option(bool, "ptxas-verbose", "Pass -v to ptxas") orelse false;
+    const nv = DeviceTarget.initRoot(b, b.path("src/root.zig"), .{
+        .arch = arch,
+        .verbose = ptxas_verbose,
+    });
+
+    const gemm_cubin = nv.addCubin(.{
+        .name = "gemm",
+        .root_source_file = b.path("tests/gemm.zig"),
+    });
+    b.step("sass-gemm", "Dump SASS for gemm test").dependOn(&gemm_cubin.addSassDump(b).step);
+
+    const gemm_mod = b.createModule(.{
+        .root_source_file = b.path("tests/gemm.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    gemm_mod.addImport("cuda", cuda_mod);
+    gemm_cubin.embed(gemm_mod);
+
+    const gemm_tests = b.addTest(.{
+        .name = "gemm-test",
+        .root_module = gemm_mod,
+    });
+    return &b.addRunArtifact(gemm_tests).step;
 }

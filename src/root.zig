@@ -7,6 +7,11 @@ pub const ptx = if (builtin.cpu.arch == .nvptx64)
 else
     @compileError("`cuda.ptx` is only available on nvptx64 device targets");
 
+pub const driver = if (builtin.cpu.arch != .nvptx64)
+    @import("driver.zig")
+else
+    @compileError("`cuda.driver` is only available on host targets");
+
 /// `[*]addrspace(.global) T` on nvptx64, `u64` (`CUdeviceptr`) on host.
 pub fn GlobalPtr(comptime T: type) type {
     return if (builtin.cpu.arch == .nvptx64) [*]addrspace(.global) T else u64;

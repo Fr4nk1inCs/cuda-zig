@@ -4,6 +4,8 @@
     .fingerprint = 0x61c9d2274900097c,
     .minimum_zig_version = "0.17.0",
     .paths = .{
+        "build.zig",
         "build.zig.zon",
+        "src",
     },
 }

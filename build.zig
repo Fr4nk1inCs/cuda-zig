@@ -1,0 +1,142 @@
+const std = @import("std");
+
+pub const Arch = enum {
+    sm_80,
+    sm_86,
+    sm_89,
+    sm_90,
+};
+
+pub const DeviceTargetOptions = struct {
+    arch: Arch,
+    ptx_feature: ?[]const u8 = null,
+    optimize: std.builtin.OptimizeMode = .ReleaseFast,
+    strip: bool = true,
+    verbose: bool = false,
+};
+
+pub const CubinOptions = struct {
+    name: []const u8,
+    root_source_file: std.Build.LazyPath,
+    imports: []const std.Build.Module.Import = &.{},
+};
+
+pub const CubinArtifact = struct {
+    name: []const u8,
+    ptx: std.Build.LazyPath,
+    cubin: std.Build.LazyPath,
+
+    /// Exposes `@embedFile("<name>.cubin")` on `host_mod`.
+    pub fn embed(self: CubinArtifact, host_mod: *std.Build.Module) void {
+        host_mod.addAnonymousImport(host_mod.owner.fmt("{s}.cubin", .{self.name}), .{
+            .root_source_file = self.cubin,
+        });
+    }
+
+    pub fn addSassDump(self: CubinArtifact, b: *std.Build) *std.Build.Step.Run {
+        const dump = b.addSystemCommand(&.{ "cuobjdump", "--dump-sass" });
+        dump.addFileArg(self.cubin);
+        return dump;
+    }
+};
+
+pub const DeviceTarget = struct {
+    b: *std.Build,
+    arch: Arch,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    strip: bool,
+    verbose: bool,
+    cuda_module: *std.Build.Module,
+
+    pub fn init(b: *std.Build, cuda_dep: *std.Build.Dependency, opts: DeviceTargetOptions) DeviceTarget {
+        return initRoot(b, cuda_dep.path("src/root.zig"), opts);
+    }
+
+    fn initRoot(b: *std.Build, cuda_root: std.Build.LazyPath, opts: DeviceTargetOptions) DeviceTarget {
+        const cpu_features = if (opts.ptx_feature) |ptx|
+            b.fmt("{s}+{s}", .{ @tagName(opts.arch), ptx })
+        else
+            @tagName(opts.arch);
+
+        const query = std.Target.Query.parse(.{
+            .arch_os_abi = "nvptx64-cuda-none",
+            .cpu_features = cpu_features,
+        }) catch |err| std.debug.panic(
+            "invalid nvptx64 target query '{s}': {s}",
+            .{ cpu_features, @errorName(err) },
+        );
+        const dev_target = b.resolveTargetQuery(query);
+
+        const cuda_mod = b.createModule(.{
+            .root_source_file = cuda_root,
+            .target = dev_target,
+            .optimize = opts.optimize,
+            .strip = opts.strip,
+        });
+
+        return .{
+            .b = b,
+            .arch = opts.arch,
+            .target = dev_target,
+            .optimize = opts.optimize,
+            .strip = opts.strip,
+            .verbose = opts.verbose,
+            .cuda_module = cuda_mod,
+        };
+    }
+
+    pub fn createModule(self: DeviceTarget, root_source_file: std.Build.LazyPath) *std.Build.Module {
+        const mod = self.b.createModule(.{
+            .root_source_file = root_source_file,
+            .target = self.target,
+            .optimize = self.optimize,
+            .strip = self.strip,
+        });
+        mod.addImport("cuda", self.cuda_module);
+        return mod;
+    }
+
+    pub fn addCubin(self: DeviceTarget, opts: CubinOptions) CubinArtifact {
+        const b = self.b;
+
+        const root_mod = self.createModule(opts.root_source_file);
+        for (opts.imports) |imp| {
+            root_mod.addImport(imp.name, imp.module);
+        }
+
+        const obj = b.addObject(.{
+            .name = opts.name,
+            .root_module = root_mod,
+        });
+        const ptx = obj.getEmittedAsm();
+
+        const ptxas = b.addSystemCommand(&.{
+            "ptxas",
+            b.fmt("-arch={s}", .{@tagName(self.arch)}),
+        });
+        if (self.verbose) ptxas.addArg("-v");
+        ptxas.addFileArg(ptx);
+        ptxas.addArg("-o");
+        const cubin = ptxas.addOutputFileArg(b.fmt("{s}.cubin", .{opts.name}));
+
+        return .{
+            .name = opts.name,
+            .ptx = ptx,
+            .cubin = cubin,
+        };
+    }
+};
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+
+    // Host targets link libc for `dlopen`/`dlsym` in `cuda.driver`.
+    _ = b.addModule("cuda", .{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = (target.result.cpu.arch != .nvptx64),
+    });
+}
